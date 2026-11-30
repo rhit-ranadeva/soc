@@ -1,0 +1,42 @@
+/dts-v1/;
+/plugin/;
+
+/* Device-tree overlay for the combined Qwen accelerator.
+ *   AXI-Lite registers: 0xA0000000..0xA000FFFF
+ *   OCM mailbox:        optional, see the commented second reg entry below
+ * No interrupt: the driver polls.
+ *
+ *   dtc -@ -I dts -O dtb -o Ultra96_Design_wrapper.dtbo qwen_overlay.dts
+ *
+ * Check /proc/iomem and the firmware layout for other users of OCM before
+ * keeping the second reg entry (see README).  Without it the driver uses the
+ * ocm_base module parameter, or use_ocm=0 for a DDR mailbox.
+ */
+/ {
+    fragment@0 {
+        target-path = "/fabric@A0000000";
+        __overlay__ {
+            /* an existing generic-uio node owns this address */
+            status = "disabled";
+        };
+    };
+
+    fragment@1 {
+        target-path = "/axi";
+        __overlay__ {
+            #address-cells = <2>;
+            #size-cells = <2>;
+
+            qwen@a0000000 {
+                compatible = "ece382m,qwen";
+                /* OCM is NOT free on the stock image: 0xFFFC0000.. holds firmware
+                 * code and 0xFFFEA000.. looks like BL31.  Only after verifying a
+                 * range (for example 0xFFFE0000, 20 KiB inside a 48 KiB 0xdeadbeef fill) add it:
+                 *   reg = <0x0 0xa0000000 0x0 0x10000>, <0x0 0xfffe0000 0x0 0x5000>;
+                 * and load the driver with use_ocm=1. */
+                reg = <0x0 0xa0000000 0x0 0x10000>;
+                status = "okay";
+            };
+        };
+    };
+};

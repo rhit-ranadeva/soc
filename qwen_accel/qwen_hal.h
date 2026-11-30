@@ -99,7 +99,7 @@ static int qw_hal_open(void)
 		qw.kv_off = (qw.info.arena_size - qw.kv_cap) & ~4095ull;
 		qw.wused = 4096;      /* keep index 0 unused */
 	}
-	memset((void *)qw.mbox, 0, QW_MBOX_BYTES);
+	memset((void *)(uintptr_t)qw.mbox, 0, QW_MBOX_BYTES);
 	qw.ready = 1;
 	fprintf(stderr, "qwen fpga: arena %.0f MiB (KV %.0f MiB), mailbox in %s, io %s\n",
 		(double)qw.info.arena_size / (1 << 20), (double)qw.kv_cap / (1 << 20),
@@ -175,7 +175,7 @@ static int qw_place_f32(const float *v, size_t n, uint32_t *idx)
 /* --------------------------------------------------------------- mailbox */
 static void qw_set_table(const uint32_t *tab, uint32_t nlayers)
 {
-	memcpy((void *)(qw.mbox + QW_W_TABLE), tab, (size_t)nlayers * QW_TAB_STRIDE * 4);
+	memcpy((void *)(uintptr_t)(qw.mbox + QW_W_TABLE), tab, (size_t)nlayers * QW_TAB_STRIDE * 4);
 }
 
 struct qw_job {
@@ -248,13 +248,13 @@ static int qw_launch(const struct qw_job *j)
 
 	/* rope[] and x[] are written first, the header (with the magic) last */
 	memset(zero, 0, sizeof(zero));
-	memcpy((void *)(qw.mbox + QW_W_ROPE), zero, QW_BMAX * 64 * 4);
-	memcpy((void *)(qw.mbox + QW_W_ROPE), j->rope, (size_t)j->ntok * 64 * 4);
-	memcpy((void *)(qw.mbox + QW_W_X), zero, (size_t)QW_BMAX * QW_D * 4);
-	memcpy((void *)(qw.mbox + QW_W_X), j->x, (size_t)j->ntok * QW_D * 4);
+	memcpy((void *)(uintptr_t)(qw.mbox + QW_W_ROPE), zero, QW_BMAX * 64 * 4);
+	memcpy((void *)(uintptr_t)(qw.mbox + QW_W_ROPE), j->rope, (size_t)j->ntok * 64 * 4);
+	memcpy((void *)(uintptr_t)(qw.mbox + QW_W_X), zero, (size_t)QW_BMAX * QW_D * 4);
+	memcpy((void *)(uintptr_t)(qw.mbox + QW_W_X), j->x, (size_t)j->ntok * QW_D * 4);
 	qw.mbox[QW_W_STATUS] = 0;
 	qw.mbox[QW_W_STATUS + 1] = 0;
-	memcpy((void *)qw.mbox, hdr, QW_W_ROPE * 4);
+	memcpy((void *)(uintptr_t)qw.mbox, hdr, QW_W_ROPE * 4);
 
 	if (qw_start_and_wait() < 0) {
 		qw.poisoned = 1;
@@ -283,7 +283,7 @@ static inline const float *qw_logits(unsigned col, uint32_t vrows)
 /* residual stream after the last layer (only valid if QW flag bit0 was set) */
 static inline const float *qw_xdump(unsigned col)
 {
-	return (const float *)(qw.mbox + QW_W_X + (size_t)col * QW_D);
+	return (const float *)(uintptr_t)(qw.mbox + QW_W_X + (size_t)col * QW_D);
 }
 
 #endif /* QWEN_HAL_H */

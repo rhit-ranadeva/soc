@@ -14,7 +14,9 @@ This single file carries every header it needs.  It
      and qw_post_node() after each node (only used by QWEN_VALIDATE=1),
   3. ggml/src/ggml-backend.cpp: lets the CPU buffer type hand out the KV cache
      from the accelerator arena while the hint flag is set,
-  4. src/llama-kv-cache.cpp: sets that flag while the KV cache is allocated.
+  4. src/llama-kv-cache.cpp: sets that flag while the KV cache is allocated,
+  5. src/llama-model.cpp: skips CPU weight repacking when /dev/fpga_qwen exists
+     (the accelerator needs the plain 34-byte Q8_0 block layout).
 
 Originals are saved as <file>.pre_qwen.  Safe to run twice.  Aarch64 Linux
 only; build with -DGGML_QWEN_FPGA_DISABLE to compile it out.
@@ -37,6 +39,7 @@ CPU_DIR = Path("ggml/src/ggml-cpu")
 CPU_C = CPU_DIR / "ggml-cpu.c"
 BACKEND = Path("ggml/src/ggml-backend.cpp")
 KVCACHE = Path("src/llama-kv-cache.cpp")
+MODEL = Path("src/llama-model.cpp")
 
 INCLUDE_C = """// BEGIN QWEN_FPGA
 #if !defined(GGML_QWEN_FPGA_DISABLE) && defined(__linux__) && defined(__aarch64__)
@@ -67,8 +70,8 @@ POST_HOOK = """            // BEGIN QWEN_FPGA
 
 BACKEND_DEF = """// BEGIN QWEN_FPGA
 extern "C" {
-GGML_API void * (*ggml_qwen_kv_alloc_hook)(size_t size) = NULL;
-GGML_API int ggml_qwen_kv_hint = 0;
+__attribute__((visibility("default"))) void * (*ggml_qwen_kv_alloc_hook)(size_t size) = NULL;
+__attribute__((visibility("default"))) int ggml_qwen_kv_hint = 0;
 }
 // END QWEN_FPGA
 
@@ -86,6 +89,31 @@ BACKEND_USE = """    // BEGIN QWEN_FPGA
 
 KV_DECL = """// BEGIN QWEN_FPGA
 extern "C" { extern int ggml_qwen_kv_hint; }
+// END QWEN_FPGA
+"""
+
+
+MODEL_USE = r"""    // BEGIN QWEN_FPGA
+    // the accelerator needs the plain Q8_0 layout: no CPU weight repacking when it is present
+    bool qwen_plain_weights = false;
+#if defined(__linux__) && defined(__aarch64__) && !defined(GGML_QWEN_FPGA_DISABLE)
+    {
+        const char * qwen_env = getenv("QWEN_FPGA");
+        qwen_plain_weights = access("/dev/fpga_qwen", F_OK) == 0 && !(qwen_env != nullptr && strcmp(qwen_env, "0") == 0);
+        if (qwen_plain_weights) {
+            LLAMA_LOG_INFO("%s: /dev/fpga_qwen present, CPU weight repacking is disabled\n", __func__);
+        }
+    }
+#endif
+    // END QWEN_FPGA
+"""
+
+MODEL_INC = """// BEGIN QWEN_FPGA
+#if defined(__linux__)
+#include <unistd.h>
+#endif
+#include <cstdlib>
+#include <cstring>
 // END QWEN_FPGA
 """
 
@@ -175,8 +203,20 @@ def patch_kv(text):
     return "\n".join(lines)
 
 
+def patch_model(text):
+    old = "    pimpl->cpu_buft_list = make_cpu_buft_list(devices, params.use_extra_bufts, params.no_host);\n"
+    if text.count(old) != 1:
+        die("make_cpu_buft_list(devices, params.use_extra_bufts, ...) call not found once in llama-model.cpp")
+    new = "    pimpl->cpu_buft_list = make_cpu_buft_list(devices, params.use_extra_bufts && !qwen_plain_weights, params.no_host);\n"
+    text = text.replace(old, MODEL_USE + new)
+    lines = text.split("\n")
+    last = max(i for i, l in enumerate(lines[:80]) if l.startswith("#include"))
+    lines[last + 1:last + 1] = ["", *MODEL_INC.rstrip("\n").split("\n")]
+    return "\n".join(lines)
+
+
 def run(root, revert, check):
-    targets = [(root / CPU_C, patch_cpu_c), (root / BACKEND, patch_backend), (root / KVCACHE, patch_kv)]
+    targets = [(root / CPU_C, patch_cpu_c), (root / BACKEND, patch_backend), (root / KVCACHE, patch_kv), (root / MODEL, patch_model)]
     for path, _ in targets:
         if not path.is_file():
             die("missing " + str(path))

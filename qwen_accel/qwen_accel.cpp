@@ -705,9 +705,9 @@ static void attn_finish(const float acc[QW_NH * QW_HD], const float lsum[QW_NH],
 
 // ======================================================================= top
 extern "C" void qwen_accel(beat_t *mem0, beat_t *mem1, beat_t *io, beat_t *ctl) {
-#pragma HLS INTERFACE m_axi port=mem0 offset=slave bundle=gmem0 depth=4194304 max_read_burst_length=64 max_write_burst_length=16 num_read_outstanding=8 num_write_outstanding=2
-#pragma HLS INTERFACE m_axi port=mem1 offset=slave bundle=gmem1 depth=4194304 max_read_burst_length=64 max_write_burst_length=64 num_read_outstanding=8 num_write_outstanding=4
-#pragma HLS INTERFACE m_axi port=io   offset=slave bundle=gmem1 depth=65536   max_read_burst_length=64 max_write_burst_length=64 num_read_outstanding=8 num_write_outstanding=4
+#pragma HLS INTERFACE m_axi port=mem0 offset=slave bundle=gmem0 depth=4194304 max_read_burst_length=256 max_write_burst_length=16 num_read_outstanding=8 num_write_outstanding=2
+#pragma HLS INTERFACE m_axi port=mem1 offset=slave bundle=gmem1 depth=4194304 max_read_burst_length=256 max_write_burst_length=64 num_read_outstanding=8 num_write_outstanding=4
+#pragma HLS INTERFACE m_axi port=io   offset=slave bundle=gmem1 depth=65536   max_read_burst_length=256 max_write_burst_length=64 num_read_outstanding=8 num_write_outstanding=4
 #pragma HLS INTERFACE m_axi port=ctl  offset=slave bundle=gmem2 depth=1297    max_read_burst_length=32 max_write_burst_length=16 num_read_outstanding=2 num_write_outstanding=2
 #pragma HLS INTERFACE s_axilite port=return bundle=CTRL
 #pragma HLS INTERFACE s_axilite port=mem0 bundle=CTRL offset=0x10

@@ -14,7 +14,9 @@ This single file carries every header it needs.  It
      and qw_post_node() after each node (only used by QWEN_VALIDATE=1),
   3. ggml/src/ggml-backend.cpp: lets the CPU buffer type hand out the KV cache
      from the accelerator arena while the hint flag is set,
-  4. src/llama-kv-cache.cpp: sets that flag while the KV cache is allocated.
+  4. src/llama-kv-cache.cpp: sets that flag while the KV cache is allocated,
+  5. src/llama-model.cpp: skips CPU weight repacking when /dev/fpga_qwen exists
+     (the accelerator needs the plain 34-byte Q8_0 block layout).
 
 Originals are saved as <file>.pre_qwen.  Safe to run twice.  Aarch64 Linux
 only; build with -DGGML_QWEN_FPGA_DISABLE to compile it out.
@@ -354,7 +356,7 @@ static int qw_hal_open(void)
 		qw.kv_off = (qw.info.arena_size - qw.kv_cap) & ~4095ull;
 		qw.wused = 4096;      /* keep index 0 unused */
 	}
-	memset((void *)qw.mbox, 0, QW_MBOX_BYTES);
+	memset((void *)(uintptr_t)qw.mbox, 0, QW_MBOX_BYTES);
 	qw.ready = 1;
 	fprintf(stderr, "qwen fpga: arena %.0f MiB (KV %.0f MiB), mailbox in %s, io %s\n",
 		(double)qw.info.arena_size / (1 << 20), (double)qw.kv_cap / (1 << 20),
@@ -430,7 +432,7 @@ static int qw_place_f32(const float *v, size_t n, uint32_t *idx)
 /* --------------------------------------------------------------- mailbox */
 static void qw_set_table(const uint32_t *tab, uint32_t nlayers)
 {
-	memcpy((void *)(qw.mbox + QW_W_TABLE), tab, (size_t)nlayers * QW_TAB_STRIDE * 4);
+	memcpy((void *)(uintptr_t)(qw.mbox + QW_W_TABLE), tab, (size_t)nlayers * QW_TAB_STRIDE * 4);
 }
 
 struct qw_job {
@@ -503,13 +505,13 @@ static int qw_launch(const struct qw_job *j)
 
 	/* rope[] and x[] are written first, the header (with the magic) last */
 	memset(zero, 0, sizeof(zero));
-	memcpy((void *)(qw.mbox + QW_W_ROPE), zero, QW_BMAX * 64 * 4);
-	memcpy((void *)(qw.mbox + QW_W_ROPE), j->rope, (size_t)j->ntok * 64 * 4);
-	memcpy((void *)(qw.mbox + QW_W_X), zero, (size_t)QW_BMAX * QW_D * 4);
-	memcpy((void *)(qw.mbox + QW_W_X), j->x, (size_t)j->ntok * QW_D * 4);
+	memcpy((void *)(uintptr_t)(qw.mbox + QW_W_ROPE), zero, QW_BMAX * 64 * 4);
+	memcpy((void *)(uintptr_t)(qw.mbox + QW_W_ROPE), j->rope, (size_t)j->ntok * 64 * 4);
+	memcpy((void *)(uintptr_t)(qw.mbox + QW_W_X), zero, (size_t)QW_BMAX * QW_D * 4);
+	memcpy((void *)(uintptr_t)(qw.mbox + QW_W_X), j->x, (size_t)j->ntok * QW_D * 4);
 	qw.mbox[QW_W_STATUS] = 0;
 	qw.mbox[QW_W_STATUS + 1] = 0;
-	memcpy((void *)qw.mbox, hdr, QW_W_ROPE * 4);
+	memcpy((void *)(uintptr_t)qw.mbox, hdr, QW_W_ROPE * 4);
 
 	if (qw_start_and_wait() < 0) {
 		qw.poisoned = 1;
@@ -538,7 +540,7 @@ static inline const float *qw_logits(unsigned col, uint32_t vrows)
 /* residual stream after the last layer (only valid if QW flag bit0 was set) */
 static inline const float *qw_xdump(unsigned col)
 {
-	return (const float *)(qw.mbox + QW_W_X + (size_t)col * QW_D);
+	return (const float *)(uintptr_t)(qw.mbox + QW_W_X + (size_t)col * QW_D);
 }
 
 #endif /* QWEN_HAL_H */
@@ -548,7 +550,7 @@ static inline const float *qw_xdump(unsigned col)
  * Included by ggml-cpu.c (static functions, one translation unit).
  *
  * qw_try_graph() is called from ggml_cpu_try_fuse_ops() for every node.  When
- * the node is the first RMS_NORM of the model (its input is "inp_embd"), the
+ * the node is the first RMS_NORM of the model (its input is the "embd" tensor), the
  * hook scans the graph up to "result_output", checks that it is the plain
  * Qwen2 decode graph with a contiguous single-sequence KV cache, runs all the
  * tokens on the accelerator in chunks of up to 2 and writes the logits into
@@ -576,7 +578,7 @@ struct qw_plan_t {
 	int first, last, L;
 	uint32_t V, N, nout;
 	float eps, freq_base;
-	const struct ggml_tensor *embd, *pos, *kidx, *vidx, *mask, *outids, *result, *onorm, *lm;
+	const struct ggml_tensor *embd, *pos, *kidx, *vidx, *mask, *rows, *outids, *result, *onorm, *lm;
 	struct qw_layer_t l[QW_MAXLAYERS];
 };
 
@@ -599,7 +601,46 @@ static struct {
 
 static int qw_why_line;
 static const char *qw_why_node = "";
-#define QW_NO() do { qw_why_line = __LINE__; return 0; } while (0)
+
+static void qw_tdesc(const char *label, const struct ggml_tensor *t)
+{
+	if (!t) {
+		fprintf(stderr, "    %-8s (null)\n", label);
+		return;
+	}
+	fprintf(stderr, "    %-8s '%s' type=%d ne=[%lld %lld %lld %lld] nb=[%zu %zu %zu] extra=%p data=%p\n", label, t->name,
+		(int)t->type, (long long)t->ne[0], (long long)t->ne[1], (long long)t->ne[2], (long long)t->ne[3], t->nb[0],
+		t->nb[1], t->nb[2], (void *)t->extra, (void *)t->data);
+}
+
+static void qw_dump(int line, const struct qw_plan_t *p)
+{
+	static int last = -1;
+
+	if (!qwg.trace || line == last)
+		return;
+	last = line;
+	fprintf(stderr, "qwen fpga: plan rejected at line %d: L=%d N=%u V=%u nout=%u eps=%g freq_base=%g arena=[%p +%llu]\n",
+		line, p->L, p->N, p->V, p->nout, p->eps, p->freq_base, (void *)qw.arena,
+		(unsigned long long)(qw.ready ? qw.info.arena_size : 0));
+	qw_tdesc("embd", p->embd);
+	qw_tdesc("pos", p->pos);
+	qw_tdesc("kidx", p->kidx);
+	qw_tdesc("vidx", p->vidx);
+	qw_tdesc("mask", p->mask);
+	qw_tdesc("rows", p->rows);
+	qw_tdesc("outids", p->outids);
+	qw_tdesc("result", p->result);
+	qw_tdesc("lm", p->lm);
+	qw_tdesc("onorm", p->onorm);
+	qw_tdesc("L0.q", p->l[0].q);
+	qw_tdesc("L0.down", p->l[0].down);
+	qw_tdesc("L0.bq", p->l[0].bq);
+	qw_tdesc("L0.kc", p->l[0].kc);
+	qw_tdesc("L0.vc", p->l[0].vc);
+}
+
+#define QW_NO() do { qw_why_line = __LINE__; qw_dump(__LINE__, p); return 0; } while (0)
 
 static int qw_blk_name(const char *name, int *il, const char **suffix)
 {
@@ -616,15 +657,39 @@ static int qw_blk_name(const char *name, int *il, const char **suffix)
 	return 1;
 }
 
+static void qw_describe(const char *what, const struct ggml_tensor *t)
+{
+	static int shown;
+
+	if (!qwg.trace || shown >= 6)
+		return;
+	shown++;
+	if (!t) {
+		fprintf(stderr, "qwen fpga: %s tensor is missing\n", what);
+		return;
+	}
+	fprintf(stderr, "qwen fpga: %s '%s' type=%d ne=[%lld %lld %lld %lld] nb=[%zu %zu] extra=%p data=%p\n", what,
+		t->name, (int)t->type, (long long)t->ne[0], (long long)t->ne[1], (long long)t->ne[2],
+		(long long)t->ne[3], t->nb[0], t->nb[1], (void *)t->extra, (void *)t->data);
+}
+
 static int qw_q8_ok(const struct ggml_tensor *t, int64_t ne0, int64_t ne1)
 {
-	return t && t->type == GGML_TYPE_Q8_0 && t->ne[0] == ne0 && t->ne[1] == ne1 && t->ne[2] == 1 &&
-	       t->ne[3] == 1 && t->nb[1] == (size_t)(ne0 / 32) * 34 && t->extra == NULL && t->data;
+	const int ok = t && t->type == GGML_TYPE_Q8_0 && t->ne[0] == ne0 && t->ne[1] == ne1 && t->ne[2] == 1 &&
+		       t->ne[3] == 1 && t->nb[1] == (size_t)(ne0 / 32) * 34 && t->extra == NULL && t->data;
+
+	if (!ok)
+		qw_describe("rejected Q8_0 weight", t);
+	return ok;
 }
 
 static int qw_f32_ok(const struct ggml_tensor *t, int64_t n)
 {
-	return t && t->type == GGML_TYPE_F32 && t->ne[0] == n && t->ne[1] == 1 && t->nb[0] == 4 && t->data;
+	const int ok = t && t->type == GGML_TYPE_F32 && t->ne[0] == n && t->ne[1] == 1 && t->nb[0] == 4 && t->data;
+
+	if (!ok)
+		qw_describe("rejected F32 vector", t);
+	return ok;
 }
 
 /* classify a weight tensor of a layer and remember it */
@@ -653,6 +718,17 @@ static void qw_note_weight(struct qw_plan_t *p, const struct ggml_tensor *s)
 	else if (!strcmp(sfx, "attn_q.bias")) p->l[il].bq = s;
 	else if (!strcmp(sfx, "attn_k.bias")) p->l[il].bk = s;
 	else if (!strcmp(sfx, "attn_v.bias")) p->l[il].bv = s;
+}
+
+/* row index tensors of set_rows are I64 (older trees: I32) */
+static int qw_idx_ok(const struct ggml_tensor *t, uint32_t n)
+{
+	return t && (t->type == GGML_TYPE_I64 || t->type == GGML_TYPE_I32) && t->ne[0] >= (int64_t)n && t->data;
+}
+
+static inline int64_t qw_idx_at(const struct ggml_tensor *t, uint32_t i)
+{
+	return t->type == GGML_TYPE_I64 ? ((const int64_t *)t->data)[i] : (int64_t)((const int32_t *)t->data)[i];
 }
 
 /* Walk the graph from the first RMS_NORM to "result_output".  Returns 1 if it is exactly the supported graph. */
@@ -708,8 +784,9 @@ static int qw_scan(const struct ggml_cgraph *g, int n0, struct qw_plan_t *p)
 			break;
 		}
 		case GGML_OP_SET_ROWS:
-			if (!p->kidx) p->kidx = n->src[2];
-			else if (!p->vidx) p->vidx = n->src[2];
+			/* ggml_set_rows(): src[0] = values, src[1] = row indices, src[2] = destination */
+			if (!p->kidx) p->kidx = n->src[1];
+			else if (!p->vidx) p->vidx = n->src[1];
 			break;
 		case GGML_OP_FLASH_ATTN_EXT: {
 			float sc, mb, sf;
@@ -721,9 +798,12 @@ static int qw_scan(const struct ggml_cgraph *g, int n0, struct qw_plan_t *p)
 			memcpy(&sf, (const int32_t *)n->op_params + 2, 4);
 			if (sc != 0.125f || mb != 0.0f || sf != 0.0f)
 				QW_NO();
+			/* src[4] sinks, src[6]/src[7] bias must be absent; src[5] is the kv_rows list (flash_attn_ext_rows) */
 			for (k = 4; k < GGML_MAX_SRC; ++k)
-				if (n->src[k])
+				if (k != 5 && n->src[k])
 					QW_NO();
+			if (fa == 0) p->rows = n->src[5];
+			else if (p->rows != n->src[5]) QW_NO();
 			p->l[fa].kc = n->src[1];
 			p->l[fa].vc = n->src[2];
 			if (!p->mask) p->mask = n->src[3];
@@ -766,12 +846,15 @@ scanned:
 		QW_NO();
 	if (p->pos->type != GGML_TYPE_I32 || p->pos->ne[0] < (int64_t)p->N || !p->pos->data)
 		QW_NO();
-	if (p->kidx->type != GGML_TYPE_I32 || p->kidx->ne[0] < (int64_t)p->N || !p->kidx->data)
+	if (!qw_idx_ok(p->kidx, p->N))
 		QW_NO();
-	if (p->vidx && (p->vidx->type != GGML_TYPE_I32 || p->vidx->ne[0] < (int64_t)p->N || !p->vidx->data))
+	if (p->vidx && !qw_idx_ok(p->vidx, p->N))
 		QW_NO();
 	if (p->mask->type != GGML_TYPE_F16 || p->mask->ne[1] < (int64_t)p->N || p->mask->ne[2] != 1 ||
-	    p->mask->nb[0] != 2 || !p->mask->data)
+	    p->mask->ne[3] != 1 || p->mask->nb[0] != 2 || !p->mask->data)
+		QW_NO();
+	if (p->rows && (p->rows->type != GGML_TYPE_I32 || p->rows->ne[0] != p->mask->ne[0] || p->rows->ne[1] != 1 ||
+			!p->rows->data))
 		QW_NO();
 	if (p->nout < p->N && (!p->outids || p->outids->type != GGML_TYPE_I32 || p->outids->ne[0] != p->nout ||
 			       !p->outids->data))
@@ -877,26 +960,50 @@ static int qw_same_weights(const struct qw_plan_t *p)
 /* check that this is a plain causal single-sequence batch with cell index == position */
 static int qw_check_inputs(const struct qw_plan_t *p, int *pos0)
 {
+	static uint8_t seen[QW_MAXCTX];
 	const int32_t *pos = (const int32_t *)p->pos->data;
-	const int32_t *ki = (const int32_t *)p->kidx->data;
-	const int32_t *vi = p->vidx ? (const int32_t *)p->vidx->data : NULL;
+	const int32_t *rows = p->rows ? (const int32_t *)p->rows->data : NULL;
+	const int64_t ncol = p->mask->ne[0];
 	uint32_t t, c;
-	const int64_t nkv = p->mask->ne[0];
 
-	if (pos[0] < 0 || (uint64_t)pos[0] + p->N > QW_MAXCTX || nkv < (int64_t)pos[0] + (int64_t)p->N)
+	if (pos[0] < 0 || (uint64_t)pos[0] + p->N > QW_MAXCTX)
+		QW_NO();
+	if (!rows && ncol < (int64_t)pos[0] + (int64_t)p->N)
 		QW_NO();
 	for (t = 0; t < p->N; ++t) {
 		const uint16_t *row = (const uint16_t *)((const char *)p->mask->data + t * p->mask->nb[1]);
 		const uint32_t pt = (uint32_t)pos[0] + t;
 
-		if (pos[t] != pos[0] + (int32_t)t || ki[t] != pos[t] || (vi && vi[t] != pos[t]))
+		if (pos[t] != pos[0] + (int32_t)t || qw_idx_at(p->kidx, t) != (int64_t)pos[t] ||
+		    (p->vidx && qw_idx_at(p->vidx, t) != (int64_t)pos[t]))
 			QW_NO();
-		for (c = 0; c <= pt; ++c)
-			if (row[c] != 0 && row[c] != 0x8000)
+		if (rows) {
+			/* mask column c refers to cache cell rows[c]; the visible cells must be exactly 0..pt once each */
+			uint32_t vis = 0;
+
+			memset(seen, 0, pt + 1);
+			for (c = 0; c < (uint32_t)ncol; ++c) {
+				if (row[c] == 0 || row[c] == 0x8000) {
+					const int32_t cell = rows[c];
+
+					if (cell < 0 || (uint32_t)cell > pt || seen[cell])
+						QW_NO();
+					seen[cell] = 1;
+					++vis;
+				} else if (row[c] != 0xFC00) {
+					QW_NO();
+				}
+			}
+			if (vis != pt + 1)
 				QW_NO();
-		for (c = pt + 1; c < (uint32_t)nkv; ++c)
-			if (row[c] != 0xFC00)
-				QW_NO();
+		} else {
+			for (c = 0; c <= pt; ++c)
+				if (row[c] != 0 && row[c] != 0x8000)
+					QW_NO();
+			for (c = pt + 1; c < (uint32_t)ncol; ++c)
+				if (row[c] != 0xFC00)
+					QW_NO();
+		}
 	}
 	*pos0 = pos[0];
 	return 1;
@@ -993,9 +1100,18 @@ static int qw_try_graph(const struct ggml_cgraph *cgraph, int node_n, const stru
 {
 	const struct ggml_tensor *node = cgraph->nodes[node_n];
 
-	if (qwg.state < 0 || node->op != GGML_OP_RMS_NORM || !node->src[0] ||
-	    strncmp(node->src[0]->name, "inp_embd", 8))
+	if (qwg.state < 0 || node->op != GGML_OP_RMS_NORM || !node->src[0])
 		return 0;
+	/* the embeddings tensor is named "embd" by build_inp_embd() (older trees: "inp_embd") */
+	if (strcmp(node->src[0]->name, "embd") && strncmp(node->src[0]->name, "inp_embd", 8)) {
+		static int shown;
+
+		if (qwg.trace && params->ith == 0 && shown < 4) {
+			shown++;
+			fprintf(stderr, "qwen fpga: rms_norm input '%s' is not the embeddings tensor, skipped\n", node->src[0]->name);
+		}
+		return 0;
+	}
 
 	if (params->ith == 0) {
 		static struct qw_plan_t plan;
@@ -1115,6 +1231,7 @@ CPU_DIR = Path("ggml/src/ggml-cpu")
 CPU_C = CPU_DIR / "ggml-cpu.c"
 BACKEND = Path("ggml/src/ggml-backend.cpp")
 KVCACHE = Path("src/llama-kv-cache.cpp")
+MODEL = Path("src/llama-model.cpp")
 
 INCLUDE_C = """// BEGIN QWEN_FPGA
 #if !defined(GGML_QWEN_FPGA_DISABLE) && defined(__linux__) && defined(__aarch64__)
@@ -1145,8 +1262,8 @@ POST_HOOK = """            // BEGIN QWEN_FPGA
 
 BACKEND_DEF = """// BEGIN QWEN_FPGA
 extern "C" {
-GGML_API void * (*ggml_qwen_kv_alloc_hook)(size_t size) = NULL;
-GGML_API int ggml_qwen_kv_hint = 0;
+__attribute__((visibility("default"))) void * (*ggml_qwen_kv_alloc_hook)(size_t size) = NULL;
+__attribute__((visibility("default"))) int ggml_qwen_kv_hint = 0;
 }
 // END QWEN_FPGA
 
@@ -1164,6 +1281,31 @@ BACKEND_USE = """    // BEGIN QWEN_FPGA
 
 KV_DECL = """// BEGIN QWEN_FPGA
 extern "C" { extern int ggml_qwen_kv_hint; }
+// END QWEN_FPGA
+"""
+
+
+MODEL_USE = r"""    // BEGIN QWEN_FPGA
+    // the accelerator needs the plain Q8_0 layout: no CPU weight repacking when it is present
+    bool qwen_plain_weights = false;
+#if defined(__linux__) && defined(__aarch64__) && !defined(GGML_QWEN_FPGA_DISABLE)
+    {
+        const char * qwen_env = getenv("QWEN_FPGA");
+        qwen_plain_weights = access("/dev/fpga_qwen", F_OK) == 0 && !(qwen_env != nullptr && strcmp(qwen_env, "0") == 0);
+        if (qwen_plain_weights) {
+            LLAMA_LOG_INFO("%s: /dev/fpga_qwen present, CPU weight repacking is disabled\n", __func__);
+        }
+    }
+#endif
+    // END QWEN_FPGA
+"""
+
+MODEL_INC = """// BEGIN QWEN_FPGA
+#if defined(__linux__)
+#include <unistd.h>
+#endif
+#include <cstdlib>
+#include <cstring>
 // END QWEN_FPGA
 """
 
@@ -1253,8 +1395,20 @@ def patch_kv(text):
     return "\n".join(lines)
 
 
+def patch_model(text):
+    old = "    pimpl->cpu_buft_list = make_cpu_buft_list(devices, params.use_extra_bufts, params.no_host);\n"
+    if text.count(old) != 1:
+        die("make_cpu_buft_list(devices, params.use_extra_bufts, ...) call not found once in llama-model.cpp")
+    new = "    pimpl->cpu_buft_list = make_cpu_buft_list(devices, params.use_extra_bufts && !qwen_plain_weights, params.no_host);\n"
+    text = text.replace(old, MODEL_USE + new)
+    lines = text.split("\n")
+    last = max(i for i, l in enumerate(lines[:80]) if l.startswith("#include"))
+    lines[last + 1:last + 1] = ["", *MODEL_INC.rstrip("\n").split("\n")]
+    return "\n".join(lines)
+
+
 def run(root, revert, check):
-    targets = [(root / CPU_C, patch_cpu_c), (root / BACKEND, patch_backend), (root / KVCACHE, patch_kv)]
+    targets = [(root / CPU_C, patch_cpu_c), (root / BACKEND, patch_backend), (root / KVCACHE, patch_kv), (root / MODEL, patch_model)]
     for path, _ in targets:
         if not path.is_file():
             die("missing " + str(path))
