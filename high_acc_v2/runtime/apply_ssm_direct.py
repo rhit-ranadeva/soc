@@ -111,5 +111,8 @@ body = body[:lo] + "        if (!state_destination) {\n" + "\n".join("    " + li
 graph = prefix + body
 if "#include <cstdlib>" not in graph:
     graph = "#include <cstdlib>\n\n" + graph
-ops_path.write_text(ops, encoding="utf-8", newline="\n")
-graph_path.write_text(graph, encoding="utf-8", newline="\n")
+# Path.write_text(newline=...) needs Python 3.10; open() works on every version
+with open(str(ops_path), "w", encoding="utf-8", newline="\n") as f:
+    f.write(ops)
+with open(str(graph_path), "w", encoding="utf-8", newline="\n") as f:
+    f.write(graph)
