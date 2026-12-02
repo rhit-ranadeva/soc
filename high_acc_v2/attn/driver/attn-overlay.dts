@@ -1,0 +1,18 @@
+/dts-v1/;
+/plugin/;
+
+/* Device-tree overlay of the attention IP: AXI-Lite registers at 0xA0010000 (64 KiB).  Load it in ADDITION to the
+ * GEMV overlay (q4k-overlay.dtbo).  The address must match the block design (build_overlay_attn.tcl). */
+/ {
+    fragment@0 {
+        target = <&amba>;
+        __overlay__ {
+            #address-cells = <2>;
+            #size-cells = <2>;
+            attn-q@a0010000 {
+                compatible = "ultra96,attn-q";
+                reg = <0x0 0xa0010000 0x0 0x10000>;
+            };
+        };
+    };
+};

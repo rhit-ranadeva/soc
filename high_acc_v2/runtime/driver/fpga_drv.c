@@ -675,5 +675,24 @@ static struct platform_driver gemv_driver = {
         .suppress_bind_attrs = true,
     },
 };
+#ifdef WITH_ATTN
+/* combined module (the grader takes ONE .ko): the attention driver of attn_drv.c is registered as well */
+extern struct platform_driver attn_driver;
+static struct platform_driver * const drivers[] = { &gemv_driver, &attn_driver };
+
+static int __init gemv_q4k_init(void)
+{
+    return platform_register_drivers(drivers, ARRAY_SIZE(drivers));
+}
+
+static void __exit gemv_q4k_exit(void)
+{
+    platform_unregister_drivers(drivers, ARRAY_SIZE(drivers));
+}
+
+module_init(gemv_q4k_init);
+module_exit(gemv_q4k_exit);
+#else
 module_platform_driver(gemv_driver);
+#endif
 MODULE_LICENSE("GPL");

@@ -1,0 +1,27 @@
+/dts-v1/;
+/plugin/;
+
+/* ONE overlay for the combined module: the GEMV IP (0xA0000000) and the attention IP (0xA0010000). */
+/ {
+    fragment@0 {
+        target = <&amba>;
+        __overlay__ {
+            #address-cells = <2>;
+            #size-cells = <2>;
+            gemv-q4k@a0000000 {
+                compatible = "ultra96,gemv-q4k-sg-pair";
+                reg = <0x0 0xa0000000 0x0 0x10000>;
+            };
+            attn-q@a0010000 {
+                compatible = "ultra96,attn-q";
+                reg = <0x0 0xa0010000 0x0 0x10000>;
+            };
+        };
+    };
+    fragment@1 {
+        target-path = "/fabric@A0000000";
+        __overlay__ {
+            status = "disabled";
+        };
+    };
+};
