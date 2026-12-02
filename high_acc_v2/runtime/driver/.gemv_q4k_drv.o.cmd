@@ -1,0 +1,1 @@
+cmd_/home/trash/soc/high_acc_v2/runtime/driver/gemv_q4k_drv.o := ld -EL  -maarch64elf   -r -o /home/trash/soc/high_acc_v2/runtime/driver/gemv_q4k_drv.o /home/trash/soc/high_acc_v2/runtime/driver/fpga_drv.o

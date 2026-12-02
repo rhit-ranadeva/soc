@@ -1,0 +1,1 @@
+cmd_/home/trash/soc/high_acc_v2/runtime/driver/modules.order := {   echo /home/trash/soc/high_acc_v2/runtime/driver/gemv_q4k_drv.ko; :; } | awk '!x[$$0]++' - > /home/trash/soc/high_acc_v2/runtime/driver/modules.order

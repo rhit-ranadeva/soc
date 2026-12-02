@@ -1,0 +1,1 @@
+cmd_/home/trash/soc/high_acc_v2/runtime/driver/gemv_q4k_drv.ko := ld -r -EL  -maarch64elf --build-id=sha1  -T scripts/module.lds -o /home/trash/soc/high_acc_v2/runtime/driver/gemv_q4k_drv.ko /home/trash/soc/high_acc_v2/runtime/driver/gemv_q4k_drv.o /home/trash/soc/high_acc_v2/runtime/driver/gemv_q4k_drv.mod.o;  true

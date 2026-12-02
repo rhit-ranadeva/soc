@@ -1,0 +1,1 @@
+cmd_/home/trash/soc/high_acc_v2/runtime/driver/Module.symvers := sed 's/\.ko$$/\.o/' /home/trash/soc/high_acc_v2/runtime/driver/modules.order | scripts/mod/modpost   -E -o /home/trash/soc/high_acc_v2/runtime/driver/Module.symvers -e -i Module.symvers   -T -
