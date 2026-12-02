@@ -1,0 +1,22 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+    fragment@0 {
+        target = <&amba>;
+        __overlay__ {
+            #address-cells = <2>;
+            #size-cells = <2>;
+            gemv-q4k@a0000000 {
+                compatible = "ultra96,gemv-q4k-sg-pair";
+                reg = <0x0 0xa0000000 0x0 0x10000>;
+            };
+        };
+    };
+    fragment@1 {
+        target-path = "/fabric@A0000000";
+        __overlay__ {
+            status = "disabled";
+        };
+    };
+};
