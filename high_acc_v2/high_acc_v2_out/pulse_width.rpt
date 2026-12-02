@@ -1,0 +1,24 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved.
+--------------------------------------------------------------------------------------------------------
+| Tool Version      : Vivado v.2022.2 (lin64) Build 3671981 Fri Oct 14 04:59:54 MDT 2022
+| Date              : Wed Dec  2 01:03:35 2026
+| Host              : kamek.ece.utexas.edu running 64-bit Red Hat Enterprise Linux release 8.10 (Ootpa)
+| Command           : report_pulse_width -file /misc/scratch/var2427/high_acc_v2_out/pulse_width.rpt
+| Design            : Ultra96_Design_wrapper
+| Device            : xczu3eg-sbva484
+| Speed File        : -1  PRODUCTION 1.30 05-15-2022
+| Temperature Grade : I
+--------------------------------------------------------------------------------------------------------
+
+Pulse Width Report
+
+Clock Name:         clk_pl_0
+Waveform(ns):       { 0.000 3.333 }
+Period(ns):         6.666
+Sources:            { Ultra96_Design_i/zynq_ultra_ps_e_0/inst/PS8_i/PLCLK[0] }
+
+Check Type        Corner  Lib Pin          Reference Pin  Required(ns)  Actual(ns)  Slack(ns)  Location  Pin
+Min Period        n/a     PS8/MAXIGP0ACLK  n/a            3.000         6.666       3.666      PS8_X0Y0  Ultra96_Design_i/zynq_ultra_ps_e_0/inst/PS8_i/MAXIGP0ACLK
+Low Pulse Width   Slow    PS8/MAXIGP0ACLK  n/a            1.500         3.333       1.833      PS8_X0Y0  Ultra96_Design_i/zynq_ultra_ps_e_0/inst/PS8_i/MAXIGP0ACLK
+High Pulse Width  Slow    PS8/MAXIGP0ACLK  n/a            1.500         3.333       1.833      PS8_X0Y0  Ultra96_Design_i/zynq_ultra_ps_e_0/inst/PS8_i/MAXIGP0ACLK
+
