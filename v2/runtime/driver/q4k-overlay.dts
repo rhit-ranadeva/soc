@@ -1,0 +1,17 @@
+/dts-v1/;
+/plugin/;
+
+&amba {
+    #address-cells = <2>;
+    #size-cells = <2>;
+
+    gemv-q4k@a0000000 {
+        compatible = "ultra96,gemv-q4k-sg-pair";
+        reg = <0x0 0xa0000000 0x0 0x10000>;
+    };
+
+};
+
+&{/fabric@A0000000} {
+    status = "disabled";
+};
